@@ -1,0 +1,15 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 编辑器配置
+.trae/
+
+# 数据集和生成结果
+dataset.csv
+genre_result.csv
+output.csv
+
+# 文档
+大作业.md
+Python 程序设计大作业（2026）.pdf
