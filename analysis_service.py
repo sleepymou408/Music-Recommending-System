@@ -116,6 +116,7 @@ def plot_popularity_factors(result):
     plt.tight_layout()
     plt.show()
 
-df = dp.preprocess_data("dataset.csv")
-popularity_factors = analyze_popularity_factors(df)
-plot_popularity_factors(popularity_factors)
+if __name__ == "__main__":
+    df = dp.preprocess_data("dataset.csv")
+    popularity_factors = analyze_popularity_factors(df)
+    plot_popularity_factors(popularity_factors)
