@@ -11,6 +11,26 @@ AUDIO_FEATURES = [
     "tempo"
 ]
 
+
+def expand_track_genres(df):
+    """将歌曲的流派元组展开为一行一个“歌曲—流派”关系。"""
+    required_columns = {"track_id", "track_genre"}
+    missing_columns = required_columns - set(df.columns)
+    if missing_columns:
+        raise ValueError(
+            f"流派分析缺少字段：{sorted(missing_columns)}"
+        )
+
+    data = (
+        df.explode("track_genre", ignore_index=True)
+        .dropna(subset=["track_genre"])
+        .drop_duplicates(subset=["track_id", "track_genre"])
+        .reset_index(drop=True)
+    )
+    data["track_genre"] = data["track_genre"].astype("category")
+    return data
+
+
 def analyze_genres_comprehensively(
     df,
     trim_ratio=0.1
@@ -19,9 +39,7 @@ def analyze_genres_comprehensively(
     if not 0 <= trim_ratio < 0.5:
         raise ValueError("trim_ratio 必须大于等于 0 且小于 0.5")
 
-    data = df.drop_duplicates(
-        subset=["track_id", "track_genre"]
-    )
+    data = expand_track_genres(df)
 
     genre_group = data.groupby(
         "track_genre",
@@ -82,5 +100,4 @@ def analyze_genres_comprehensively(
         .sort_values("流行度指数", ascending=False)
         .round(3)
     )
-
 
