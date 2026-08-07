@@ -9,7 +9,11 @@ __pycache__/
 dataset.csv
 genre_result.csv
 output.csv
+weight_grid_search_result.csv
 
 # 文档
 大作业.md
 Python 程序设计大作业（2026）.pdf
+
+# 开发环境
+.vscode/
