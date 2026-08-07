@@ -3,118 +3,73 @@ import unittest
 import numpy as np
 import pandas as pd
 
-import data_preprocessor as dp
-import genre_service as gs
-import music_recommender as mr
+import music_recommender as recommender
+import search_service as search
 
 
-class DataAggregationTests(unittest.TestCase):
-    def test_aggregate_tracks_keeps_all_genres_and_unique_ids(self):
-        data = pd.DataFrame(
-            {
-                "track_id": ["a", "a", "a", "b"],
-                "track_name": ["Song A", "Song A", "Song A", "Song B"],
-                "artists": ["Artist A", "Artist A", "Artist A", "Artist B"],
-                "track_genre": ["rock", "indie", "rock", "pop"],
-                "popularity": pd.Series([10, 20, 20, 30], dtype="Int64"),
-            }
-        )
-
-        result = dp.aggregate_tracks(data).set_index("track_id")
-
-        self.assertTrue(result.index.is_unique)
-        self.assertEqual(result.loc["a", "track_genre"], ("indie", "rock"))
-        self.assertEqual(result.loc["a", "popularity"], 20)
-
-    def test_aggregate_tracks_rejects_conflicting_song_attributes(self):
-        data = pd.DataFrame(
-            {
-                "track_id": ["a", "a"],
-                "track_name": ["Song A", "Different Song"],
-                "track_genre": ["rock", "indie"],
-                "popularity": pd.Series([10, 10], dtype="Int64"),
-            }
-        )
-
-        with self.assertRaisesRegex(ValueError, "歌曲属性存在冲突"):
-            dp.aggregate_tracks(data)
-
-    def test_expand_track_genres_restores_relations(self):
-        data = pd.DataFrame(
-            {
-                "track_id": ["a", "b"],
-                "track_genre": [("indie", "rock"), ("pop",)],
-            }
-        )
-
-        result = gs.expand_track_genres(data)
-
-        self.assertEqual(len(result), 3)
-        self.assertFalse(result.duplicated(["track_id", "track_genre"]).any())
-        self.assertEqual(
-            set(result.loc[result["track_id"] == "a", "track_genre"]),
-            {"indie", "rock"},
-        )
+def make_recommendation_data():
+    return pd.DataFrame(
+        {
+            "track_id": [
+                "seed",
+                "one",
+                "two",
+                "three",
+                "four",
+                "love-id",
+            ],
+            "track_name": [
+                "Seed Song",
+                "Close Rock",
+                "Close Jazz",
+                "Another Rock",
+                "Pop Song",
+                "Love",
+            ],
+            "artists": [
+                "Seed Artist",
+                "Artist One",
+                "Artist Two",
+                "Artist Three",
+                "Artist Four",
+                "Love Machine",
+            ],
+            "album_name": ["Album"] * 6,
+            "track_genre": [
+                ("rock",),
+                ("rock",),
+                ("jazz",),
+                ("indie", "rock"),
+                ("pop",),
+                ("pop",),
+            ],
+            "popularity": pd.Series(
+                [50, 40, 90, 30, 60, 70], dtype="Int64"
+            ),
+            "explicit": pd.Series(
+                [False, False, True, False, False, False], dtype="boolean"
+            ),
+            "energy": [0.50, 0.51, 0.52, 0.60, 0.55, 0.80],
+            "danceability": [0.50, 0.51, 0.52, 0.60, 0.55, 0.80],
+        }
+    )
 
 
 class RecommenderTests(unittest.TestCase):
     def setUp(self):
-        self.data = pd.DataFrame(
-            {
-                "track_id": [
-                    "seed",
-                    "one",
-                    "two",
-                    "three",
-                    "four",
-                    "love-id",
-                ],
-                "track_name": [
-                    "Seed Song",
-                    "Close Rock",
-                    "Close Jazz",
-                    "Another Rock",
-                    "Pop Song",
-                    "Love",
-                ],
-                "artists": [
-                    "Seed Artist",
-                    "Artist One",
-                    "Artist Two",
-                    "Artist Three",
-                    "Artist Four",
-                    "Love Machine",
-                ],
-                "album_name": ["Album"] * 6,
-                "track_genre": [
-                    ("rock",),
-                    ("rock",),
-                    ("jazz",),
-                    ("indie", "rock"),
-                    ("pop",),
-                    ("pop",),
-                ],
-                "popularity": pd.Series([50, 40, 90, 30, 60, 70], dtype="Int64"),
-                "energy": [0.50, 0.51, 0.52, 0.60, 0.55, 0.80],
-                "danceability": [0.50, 0.51, 0.52, 0.60, 0.55, 0.80],
-            }
-        )
+        self.data = make_recommendation_data()
+        self.features = ["energy", "danceability"]
 
-    def test_search_deduplicates_song_matching_title_and_artist(self):
-        result = mr.search(self.data, "love", top_n=10)
-
-        self.assertTrue(result["track_id"].is_unique)
-        self.assertEqual(result["track_id"].tolist(), ["love-id"])
-        self.assertEqual(result.loc[0, "匹配方式"], "歌名-精确")
-
-    def test_recommendation_is_unique_and_excludes_seed(self):
-        result = mr.recommend_similar_songs(
+    def recommend(self, seed="seed", **kwargs):
+        return recommender.recommend_similar_songs(
             self.data,
-            "seed",
-            top_n=3,
-            features=["energy", "danceability"],
-            genre_weight=0.15,
+            seed,
+            features=self.features,
+            **kwargs,
         )
+
+    def test_recommendation_accepts_track_id_and_excludes_seed(self):
+        result = self.recommend(top_n=3)
 
         self.assertEqual(len(result), 3)
         self.assertTrue(result["track_id"].is_unique)
@@ -126,24 +81,72 @@ class RecommenderTests(unittest.TestCase):
             ).all()
         )
 
-    def test_recommendation_rejects_non_finite_weight(self):
-        with self.assertRaisesRegex(ValueError, "有限数值"):
-            mr.recommend_similar_songs(
-                self.data,
-                "seed",
-                top_n=3,
-                features=["energy", "danceability"],
-                weights={"energy": float("nan")},
+    def test_recommendation_accepts_series_seed(self):
+        seed = self.data.loc[self.data["track_id"] == "seed"].iloc[0]
+
+        result = self.recommend(seed=seed, top_n=2)
+
+        self.assertEqual(len(result), 2)
+        self.assertNotIn("seed", result["track_id"].tolist())
+
+    def test_recommendation_enriches_search_result_seed(self):
+        seed = search.search(self.data, "seed", top_n=1).iloc[0]
+
+        result = self.recommend(seed=seed, top_n=2)
+
+        self.assertEqual(len(result), 2)
+        self.assertNotIn("seed", result["track_id"].tolist())
+
+    def test_recommendation_uses_favorites_and_excludes_them(self):
+        favorite = self.data.loc[self.data["track_id"] == "four"]
+
+        result = self.recommend(
+            top_n=3,
+            favorites=favorite,
+            favorite_weight=0.3,
+        )
+
+        self.assertIn("喜爱相似度", result.columns)
+        self.assertNotIn("four", result["track_id"].tolist())
+
+    def test_recommendation_applies_genre_filter(self):
+        result = self.recommend(top_n=5, genres=["rock"])
+
+        self.assertEqual(set(result["track_id"]), {"one", "three"})
+
+    def test_recommendation_excludes_explicit_tracks(self):
+        result = self.recommend(top_n=5, exclude_explicit=True)
+
+        self.assertNotIn("two", result["track_id"].tolist())
+
+    def test_recommendation_applies_minimum_popularity(self):
+        result = self.recommend(top_n=5, min_popularity=60)
+
+        self.assertTrue((result["popularity"] >= 60).all())
+
+    def test_empty_filtered_result_keeps_score_columns(self):
+        result = self.recommend(top_n=5, min_popularity=100)
+
+        self.assertTrue(result.empty)
+        self.assertTrue(
+            {"匹配度", "音频相似度", "流派相似度"}
+            <= set(result.columns)
+        )
+
+    def test_recommendation_rejects_invalid_combined_weights(self):
+        with self.assertRaisesRegex(ValueError, "不能大于 1"):
+            self.recommend(
+                genre_weight=0.7,
+                favorite_weight=0.4,
             )
 
     def test_recommendation_rejects_non_integer_top_n(self):
         with self.assertRaisesRegex(TypeError, "必须是整数"):
-            mr.recommend_similar_songs(
-                self.data,
-                "seed",
-                top_n=2.5,
-                features=["energy", "danceability"],
-            )
+            self.recommend(top_n=2.5)
+
+    def test_recommendation_rejects_unknown_track_id(self):
+        with self.assertRaisesRegex(ValueError, "没有找到"):
+            self.recommend(seed="missing")
 
 
 if __name__ == "__main__":

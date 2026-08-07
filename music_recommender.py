@@ -1,332 +1,109 @@
-import math
-from collections.abc import Mapping
-from numbers import Integral, Real
+"""基于音频特征与流派相似度的相似歌曲推荐。"""
+
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 import data_preprocessor as dp
-import preset as ps
-
-
-# 默认只使用音频特征计算风格相似度，流行度仅用于次级排序。
-RECOMMENDATION_FACTORS = tuple(ps.AUDIO_FEATURES)
-
-# 搜索和推荐结果需要展示的字段。
-SEARCH_COLUMNS = (
-    "track_id",
-    "track_name",
-    "artists",
-    "album_name",
-    "track_genre",
-    "popularity",
+import search_service as ss
+from recommender_utils import (
+    RECOMMENDATION_FACTORS,
+    SEARCH_COLUMNS,
+    build_score_filter_mask,
+    coerce_favorites,
+    coerce_genres,
+    coerce_seed,
+    normalize_features,
+    normalize_genre_filter,
+    normalize_keyword,
+    print_results,
+    validate_min_popularity,
+    validate_positive_integer,
+    validate_unique_tracks,
+    validate_unit_weight,
 )
 
-# 统一搜索结果中不同匹配方式的排序优先级。
-MATCH_PRIORITY = {
-    "歌名-精确": 0,
-    "歌名-开头": 1,
-    "歌手": 2,
-    "歌名-包含": 3,
-}
 
-
-def _validate_positive_integer(value, name):
-    """校验正整数参数，并统一转换为 Python int。"""
-    if isinstance(value, bool) or not isinstance(value, Integral):
-        raise TypeError(f"{name} 必须是整数")
-
-    value = int(value)
-    if value < 1:
-        raise ValueError(f"{name} 必须大于等于 1")
-    return value
-
-
-def _validate_unique_tracks(df, required_columns=()):
-    """验证输入是预处理完成后的一行一首歌曲数据。"""
-    required = {"track_id", *required_columns}
-    missing_columns = required - set(df.columns)
-    if missing_columns:
-        raise ValueError(
-            f"数据中缺少字段：{sorted(missing_columns)}，"
-            "请先使用 data_preprocessor.preprocess_data() 处理数据"
-        )
-
-    if df["track_id"].isna().any():
-        raise ValueError("数据中存在缺失的 track_id")
-
-    duplicate_mask = df["track_id"].duplicated(keep=False)
-    if duplicate_mask.any():
-        duplicate_ids = int(df.loc[duplicate_mask, "track_id"].nunique())
-        raise ValueError(
-            f"数据中仍有 {duplicate_ids} 个重复 track_id，"
-            "请检查预处理流程"
-        )
-
-
-def prepare_search_base(df):
-    """提取唯一歌曲表中的搜索展示字段。"""
-    _validate_unique_tracks(df, SEARCH_COLUMNS)
-    return df.loc[:, SEARCH_COLUMNS].copy()
-
-
-def _normalize_keyword(query):
-    """清理用户输入，忽略大小写和首尾空格。"""
-    if query is None:
-        return ""
-    return str(query).strip().casefold()
-
-
-def _empty_search_result(base):
-    result = base.iloc[0:0].copy()
-    result["匹配方式"] = pd.Series(dtype="string")
-    return result
-
-
-def _search_track_name_in_base(base, keyword):
-    if not keyword:
-        return _empty_search_result(base)
-
-    names = base["track_name"].fillna("").str.casefold()
-    contains = names.str.contains(keyword, na=False, regex=False)
-
-    result = base.loc[contains].copy()
-    matched_names = names.loc[contains]
-    result["匹配方式"] = np.select(
-        [
-            matched_names == keyword,
-            matched_names.str.startswith(keyword),
-        ],
-        ["歌名-精确", "歌名-开头"],
-        default="歌名-包含",
-    )
-    result["_priority"] = result["匹配方式"].map(MATCH_PRIORITY)
-    return (
-        result.sort_values(
-            ["_priority", "popularity", "track_id"],
-            ascending=[True, False, True],
-        )
-        .drop(columns="_priority")
-        .reset_index(drop=True)
-    )
-
-
-def _search_artist_in_base(base, keyword):
-    if not keyword:
-        return _empty_search_result(base)
-
-    artists = base["artists"].fillna("").str.casefold()
-    mask = artists.str.contains(keyword, na=False, regex=False)
-
-    result = base.loc[mask].copy()
-    result["匹配方式"] = "歌手"
-    return result.sort_values(
-        ["popularity", "track_id"],
-        ascending=[False, True],
-    ).reset_index(drop=True)
-
-
-def search_by_id(df, query):
-    """按 track_id 精确搜索歌曲。"""
-    base = prepare_search_base(df)
-    track_id = "" if query is None else str(query).strip()
-
-    result = base.loc[base["track_id"] == track_id].copy()
-    result["匹配方式"] = "ID"
-    return result.reset_index(drop=True)
-
-
-def search_by_track_name(df, query):
-    """按歌名模糊搜索，并按匹配类型和流行度排序。"""
-    base = prepare_search_base(df)
-    return _search_track_name_in_base(base, _normalize_keyword(query))
-
-
-def search_by_artist(df, query):
-    """按歌手名模糊搜索，并按流行度排序。"""
-    base = prepare_search_base(df)
-    return _search_artist_in_base(base, _normalize_keyword(query))
-
-
-def search(df, query, top_n=10):
-    """统一搜索入口：输入歌名、track_id 或歌手名。"""
-    top_n = _validate_positive_integer(top_n, "top_n")
-    base = prepare_search_base(df)
-
-    track_id = "" if query is None else str(query).strip()
-    id_hits = base.loc[base["track_id"] == track_id].copy()
-    if not id_hits.empty:
-        id_hits["匹配方式"] = "ID"
-        return id_hits.head(top_n).reset_index(drop=True)
-
-    keyword = _normalize_keyword(query)
-    if not keyword:
-        return _empty_search_result(base)
-
-    combined = pd.concat(
-        [
-            _search_track_name_in_base(base, keyword),
-            _search_artist_in_base(base, keyword),
-        ],
-        ignore_index=True,
-    )
-    if combined.empty:
-        return combined
-
-    combined["_priority"] = combined["匹配方式"].map(MATCH_PRIORITY)
-    return (
-        combined.sort_values(
-            ["_priority", "popularity", "track_id"],
-            ascending=[True, False, True],
-        )
-        # 同一歌曲可能同时匹配歌名和歌手，保留优先级更高的匹配。
-        .drop_duplicates(subset="track_id", keep="first")
-        .drop(columns="_priority")
-        .head(top_n)
-        .reset_index(drop=True)
-    )
-
-
-def _normalize_features(features):
-    if features is None:
-        return list(RECOMMENDATION_FACTORS)
-    if isinstance(features, str):
-        raise TypeError("features 必须是特征名称序列，不能是单个字符串")
-
-    try:
-        normalized = [str(feature).strip() for feature in features]
-    except TypeError as exc:
-        raise TypeError("features 必须是特征名称序列") from exc
-
-    if not normalized or any(not feature for feature in normalized):
-        raise ValueError("至少需要一个有效的推荐特征")
-    if len(normalized) != len(set(normalized)):
-        raise ValueError("推荐特征不能重复")
-    return normalized
-
-
-def _normalize_weights(features, weights):
-    if weights is None:
-        weights = {}
-    if not isinstance(weights, Mapping):
-        raise TypeError("weights 必须是特征权重字典")
-
-    unknown_features = set(weights) - set(features)
-    if unknown_features:
-        raise ValueError(
-            f"权重中包含未知特征：{sorted(unknown_features)}"
-        )
-
-    normalized = {}
-    for feature in features:
-        value = weights.get(feature, 1.0)
-        if isinstance(value, bool) or not isinstance(value, Real):
-            raise TypeError(f"{feature} 的权重必须是数值")
-
-        value = float(value)
-        if not math.isfinite(value):
-            raise ValueError(f"{feature} 的权重必须是有限数值")
-        if value < 0:
-            raise ValueError(f"{feature} 的权重不能为负数")
-        normalized[feature] = value
-
-    if not any(value > 0 for value in normalized.values()):
-        raise ValueError("至少需要一个权重大于 0 的特征")
-    return normalized
-
-
-def _validate_genre_weight(genre_weight):
-    if isinstance(genre_weight, bool) or not isinstance(genre_weight, Real):
-        raise TypeError("genre_weight 必须是数值")
-
-    genre_weight = float(genre_weight)
-    if not math.isfinite(genre_weight) or not 0 <= genre_weight <= 1:
-        raise ValueError("genre_weight 必须是 0 到 1 之间的有限数值")
-    return genre_weight
-
-
-def _coerce_genres(value):
-    """将流派元组或旧版单流派字符串转换为规范化集合。"""
-    if isinstance(value, str):
-        values = (value,)
-    elif isinstance(value, (tuple, list, set, frozenset)):
-        values = value
-    elif value is None or value is pd.NA:
-        values = ()
-    else:
-        values = (value,)
-
-    return frozenset(
-        str(genre).strip().casefold()
-        for genre in values
-        if str(genre).strip()
-    )
+# 兼容旧导入路径。
+print_search_results = print_results
+prepare_search_base = ss.prepare_search_base
+search = ss.search
+search_by_artist = ss.search_by_artist
+search_by_id = ss.search_by_id
+search_by_track_name = ss.search_by_track_name
 
 
 def _genre_similarity(seed_genres, candidate_genres):
     """计算两个流派集合的 Jaccard 相似度。"""
-    seed_set = _coerce_genres(seed_genres)
-    candidate_set = _coerce_genres(candidate_genres)
+    seed_set = coerce_genres(seed_genres)
+    candidate_set = coerce_genres(candidate_genres)
     union = seed_set | candidate_set
     if not union:
         return 0.0
     return len(seed_set & candidate_set) / len(union)
 
 
-def _normalize_main_artist(artists):
-    return (
-        str(artists)
-        .split(";", maxsplit=1)[0]
-        .strip()
-        .casefold()
-    )
-
-
 def recommend_similar_songs(
     df,
-    seed_track_id,
+    seed,
     top_n=30,
-    max_per_artist=2,
     features=None,
-    weights=None,
     exclude_same_title=True,
-    genre_weight=0.15,
+    genre_weight=0.3,
+    favorites=None,
+    favorite_weight=0.2,
+    genres=None,
+    exclude_explicit=False,
+    min_popularity=None,
 ):
-    """根据音频特征和流派信息推荐相似歌曲（Top-N）。
+    """根据音频特征、流派与可选的用户喜爱画像推荐相似歌曲（Top-N）。
 
-    音频部分使用标准化后的加权欧氏距离：
+    seed 可以是 track_id、Series 或单行 DataFrame。
+    favorites 为用户喜爱歌曲表（可多行）；favorite_weight 为 0 或无收藏时不启用。
 
-        d(x, t) = sqrt(Σ wᵢ(zᵢ(x) - zᵢ(t))² / Σ wᵢ)
+    筛选参数（genres / exclude_explicit / min_popularity）：
+    不满足条件的候选歌匹配度会被置为 0，不再进入最终 Top-N。
 
-    音频相似度为 1 / (1 + d)，流派相似度使用 Jaccard 系数。
-    最终匹配度由音频相似度和流派相似度按 genre_weight 加权。
-    popularity 不参与风格距离，只作为综合匹配度相同时的次级排序。
+    最终匹配度：
+
+        GRADE = I(filter) * ((1 - g - f) * S_audio + g * S_genre + f * S_favorite)
+
+    其中 S_favorite 为候选歌与各喜爱歌的
+    (音频相似度 + 流派 Jaccard) / 2 的均值。
     """
-    top_n = _validate_positive_integer(top_n, "top_n")
-    max_per_artist = _validate_positive_integer(
-        max_per_artist, "max_per_artist"
-    )
-    genre_weight = _validate_genre_weight(genre_weight)
+    top_n = validate_positive_integer(top_n, "top_n")
+    genre_weight = validate_unit_weight(genre_weight, "genre_weight")
+    favorite_weight = validate_unit_weight(favorite_weight, "favorite_weight")
+    if genre_weight + favorite_weight > 1:
+        raise ValueError("genre_weight + favorite_weight 不能大于 1")
     if not isinstance(exclude_same_title, bool):
         raise TypeError("exclude_same_title 必须是布尔值")
 
-    features = _normalize_features(features)
-    weights = _normalize_weights(features, weights)
+    allowed_genres = normalize_genre_filter(genres)
+    min_popularity = validate_min_popularity(min_popularity)
+    filters_enabled = (
+        allowed_genres is not None
+        or exclude_explicit
+        or min_popularity is not None
+    )
+
+    features = normalize_features(features, RECOMMENDATION_FACTORS)
     required_columns = set(SEARCH_COLUMNS) | set(features)
-    _validate_unique_tracks(df, required_columns)
+    if exclude_explicit:
+        required_columns.add("explicit")
+    validate_unique_tracks(df, required_columns)
 
-    seed_track_id = "" if seed_track_id is None else str(seed_track_id).strip()
-    if not seed_track_id:
-        raise ValueError("seed_track_id 不能为空")
-
-    seed_rows = df.loc[df["track_id"] == seed_track_id]
-    if seed_rows.empty:
-        raise ValueError(f"没有找到 track_id 为 {seed_track_id} 的歌曲")
-    seed = seed_rows.iloc[0]
+    seed = coerce_seed(seed, df)
+    favorite_rows = coerce_favorites(favorites, features)
+    if favorite_rows is None or favorite_weight == 0:
+        favorite_weight = 0.0
+        favorite_rows = None
 
     missing_seed_features = [
-        feature for feature in features if pd.isna(seed[feature])
+        feature
+        for feature in features
+        if feature not in seed.index or pd.isna(seed[feature])
     ]
     if missing_seed_features:
         raise ValueError(
@@ -353,117 +130,149 @@ def recommend_similar_songs(
         pool = pool.loc[finite_rows].reset_index(drop=True)
         feature_matrix = feature_matrix[finite_rows]
 
-    is_seed = (pool["track_id"] == seed_track_id).to_numpy()
-    if is_seed.sum() != 1:
-        raise ValueError("种子歌曲在有效推荐池中不存在或不唯一")
+    if pool.empty:
+        raise ValueError("有效推荐池为空，无法计算相似度")
 
     mean = feature_matrix.mean(axis=0)
     std = feature_matrix.std(axis=0)
     std[np.isclose(std, 0)] = 1.0
     standardized = (feature_matrix - mean) / std
+    seed_z = (seed_vector - mean) / std
 
-    weight_vector = np.asarray(
-        [weights[feature] for feature in features], dtype=float
-    )
-    differences = standardized - standardized[is_seed][0]
-    distances = np.sqrt(
-        (differences ** 2 * weight_vector).sum(axis=1)
-        / weight_vector.sum()
-    )
+    differences = standardized - seed_z
+    distances = np.sqrt((differences ** 2).mean(axis=1))
     if not np.isfinite(distances).all():
-        raise ValueError("距离计算产生了无效数值，请检查特征和权重")
+        raise ValueError("距离计算产生了无效数值，请检查特征")
 
-    result = pool.loc[:, SEARCH_COLUMNS].copy()
+    result_columns = list(SEARCH_COLUMNS)
+    if exclude_explicit:
+        result_columns = list(dict.fromkeys([*SEARCH_COLUMNS, "explicit"]))
+    result = pool.loc[:, result_columns].copy()
     result["_distance"] = distances
-    result = result.loc[~is_seed].copy()
+    result["_pool_index"] = np.arange(len(pool))
 
-    if exclude_same_title:
-        seed_title = _normalize_keyword(seed["track_name"])
-        seed_artists = _normalize_keyword(seed["artists"])
+    seed_track_id = ""
+    if "track_id" in seed.index and pd.notna(seed["track_id"]):
+        seed_track_id = str(seed["track_id"]).strip()
+    if seed_track_id:
+        result = result.loc[result["track_id"] != seed_track_id].copy()
+
+    if favorite_rows is not None and "track_id" in favorite_rows.columns:
+        liked_ids = {
+            str(track_id).strip()
+            for track_id in favorite_rows["track_id"]
+            if pd.notna(track_id) and str(track_id).strip()
+        }
+        if liked_ids:
+            result = result.loc[~result["track_id"].isin(liked_ids)].copy()
+
+    if (
+        exclude_same_title
+        and "track_name" in seed.index
+        and "artists" in seed.index
+    ):
+        seed_title = normalize_keyword(seed["track_name"])
+        seed_artists = normalize_keyword(seed["artists"])
         same_title = (
             result["track_name"].fillna("").str.casefold().eq(seed_title)
             & result["artists"].fillna("").str.casefold().eq(seed_artists)
         )
         result = result.loc[~same_title].copy()
 
-    # 音频距离先筛出较大的近邻集，再用流派相似度软重排。
-    candidate_count = min(len(result), max(top_n * 50, 1000))
-    result = result.nsmallest(candidate_count, "_distance").copy()
+    filter_mask = build_score_filter_mask(
+        result,
+        allowed_genres=allowed_genres,
+        exclude_explicit=exclude_explicit,
+        min_popularity=min_popularity,
+    )
+    result["_filter_pass"] = filter_mask
 
-    seed_genres = seed["track_genre"]
+    # 音频距离先筛出较大的近邻集，再用流派 / 喜爱相似度软重排。
+    # 启用筛选时，优先在通过筛选的歌里取近邻，避免短名单被 0 分歌占满。
+    candidate_count = min(len(result), max(top_n * 50, 1))
+    if filters_enabled:
+        passing = result.loc[result["_filter_pass"]]
+        result = passing.nsmallest(
+            min(candidate_count, len(passing)), "_distance"
+        ).copy()
+    else:
+        result = result.nsmallest(candidate_count, "_distance").copy()
+
+    seed_genres = seed["track_genre"] if "track_genre" in seed.index else ()
     result["_genre_similarity"] = result["track_genre"].map(
         lambda genres: _genre_similarity(seed_genres, genres)
     )
     result["_audio_similarity"] = 1 / (1 + result["_distance"])
-    result["_combined_similarity"] = (
-        (1 - genre_weight) * result["_audio_similarity"]
+
+    if favorite_rows is None:
+        result["_favorite_similarity"] = 0.0
+    else:
+        fav_matrix = favorite_rows[features].to_numpy(dtype=float)
+        if not np.isfinite(fav_matrix).all():
+            raise ValueError("喜爱歌曲的推荐特征包含无效数值")
+        fav_z = (fav_matrix - mean) / std
+        candidate_z = standardized[result["_pool_index"].to_numpy()]
+
+        # 候选 × 喜爱：音频相似度
+        # diff[c, f, d] = candidate_z[c, d] - fav_z[f, d]
+        diff = candidate_z[:, None, :] - fav_z[None, :, :]
+        fav_distances = np.sqrt((diff ** 2).mean(axis=2))
+        fav_audio = 1 / (1 + fav_distances)
+
+        fav_genres = [
+            row["track_genre"] if "track_genre" in favorite_rows.columns else ()
+            for _, row in favorite_rows.iterrows()
+        ]
+        fav_genre = np.asarray(
+            [
+                [
+                    _genre_similarity(candidate_genres, liked_genres)
+                    for liked_genres in fav_genres
+                ]
+                for candidate_genres in result["track_genre"]
+            ],
+            dtype=float,
+        )
+        # 与改进文档一致：对每首喜爱歌先融合音频与流派，再取均值。
+        result["_favorite_similarity"] = (
+            (fav_audio + fav_genre) / 2
+        ).mean(axis=1)
+
+    audio_weight = 1 - genre_weight - favorite_weight
+    raw_score = (
+        audio_weight * result["_audio_similarity"]
         + genre_weight * result["_genre_similarity"]
+        + favorite_weight * result["_favorite_similarity"]
     )
-    result = result.sort_values(
-        ["_combined_similarity", "popularity", "_distance", "track_id"],
-        ascending=[False, False, True, True],
+    # 不符合筛选条件的歌匹配度直接定为 0。
+    result["_combined_similarity"] = raw_score * result["_filter_pass"].astype(float)
+    result = (
+        result.loc[result["_combined_similarity"] > 0]
+        .sort_values(
+            ["_combined_similarity", "popularity", "_distance", "track_id"],
+            ascending=[False, False, True, True],
+        )
+        .head(top_n)
+        .copy()
     )
 
-    artist_counts = {}
-    kept_indices = []
-    for row in result.itertuples():
-        main_artist = _normalize_main_artist(row.artists)
-        current_count = artist_counts.get(main_artist, 0)
-        if current_count >= max_per_artist:
-            continue
-
-        artist_counts[main_artist] = current_count + 1
-        kept_indices.append(row.Index)
-        if len(kept_indices) >= top_n:
-            break
-
-    result = result.loc[kept_indices].copy()
     result["匹配度"] = (result["_combined_similarity"] * 100).round(1)
     result["音频相似度"] = (result["_audio_similarity"] * 100).round(1)
     result["流派相似度"] = (result["_genre_similarity"] * 100).round(1)
-    return (
-        result.drop(
-            columns=[
-                "_distance",
-                "_audio_similarity",
-                "_genre_similarity",
-                "_combined_similarity",
-            ]
-        )
-        .reset_index(drop=True)
-    )
-
-
-def _format_genres(genres):
-    if isinstance(genres, (tuple, list, set, frozenset)):
-        return "、".join(str(genre) for genre in genres)
-    if genres is None or genres is pd.NA:
-        return ""
-    return str(genres)
-
-
-def print_search_results(results):
-    """在控制台打印搜索或推荐结果。"""
-    if results.empty:
-        print("没有找到匹配的歌曲，请换个关键词试试。")
-        return
-
-    display = results.copy()
-    if "track_genre" in display.columns:
-        display["track_genre"] = display["track_genre"].map(_format_genres)
-
-    display = display.rename(
-        columns={
-            "track_id": "ID",
-            "track_name": "歌名",
-            "artists": "歌手",
-            "album_name": "专辑",
-            "track_genre": "流派",
-            "popularity": "流行度",
-        }
-    )
-    display.insert(0, "序号", range(1, len(display) + 1))
-    print(display.to_string(index=False))
+    drop_columns = [
+        "_distance",
+        "_pool_index",
+        "_filter_pass",
+        "_audio_similarity",
+        "_genre_similarity",
+        "_favorite_similarity",
+        "_combined_similarity",
+    ]
+    if "explicit" in result.columns and "explicit" not in SEARCH_COLUMNS:
+        drop_columns.append("explicit")
+    if favorite_weight > 0:
+        result["喜爱相似度"] = (result["_favorite_similarity"] * 100).round(1)
+    return result.drop(columns=drop_columns).reset_index(drop=True)
 
 
 def main():
@@ -483,12 +292,12 @@ def main():
             break
 
         results = search(data, query)
-        print_search_results(results)
+        print_results(results)
         if results.empty:
             continue
 
         choice = input(
-            "这十首歌你对哪首更感兴趣？输入序号获取相似歌曲推荐（直接回车跳过）："
+            "这几首歌是你想要的吗？输入序号获取相似歌曲推荐（直接回车跳过）："
         ).strip()
         if not choice:
             continue
@@ -496,13 +305,15 @@ def main():
             print(f"请输入 1 到 {len(results)} 之间的有效序号。")
             continue
 
-        seed = results.iloc[int(choice) - 1]
-        recommendations = recommend_similar_songs(data, seed["track_id"])
+        seed = data.loc[
+            data["track_id"] == results.iloc[int(choice) - 1]["track_id"]
+        ].iloc[0]
+        recommendations = recommend_similar_songs(data, seed)
         print(
             f"\n与《{seed['track_name']}》风格相似的 "
             f"{len(recommendations)} 首歌曲："
         )
-        print_search_results(recommendations)
+        print_results(recommendations)
 
 
 if __name__ == "__main__":
