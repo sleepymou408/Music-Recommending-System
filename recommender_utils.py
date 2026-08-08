@@ -41,6 +41,13 @@ def validate_positive_integer(value, name):
     return value
 
 
+def validate_optional_positive_integer(value, name):
+    """校验可选正整数；None 表示不启用对应限制。"""
+    if value is None:
+        return None
+    return validate_positive_integer(value, name)
+
+
 def validate_unit_weight(value, name):
     """校验 [0, 1] 区间内的有限数值权重。"""
     if isinstance(value, bool) or not isinstance(value, Real):
@@ -113,11 +120,18 @@ def coerce_genres(value):
     else:
         values = (value,)
 
-    return frozenset(
-        str(genre).strip().casefold()
-        for genre in values
-        if str(genre).strip()
-    )
+    normalized = set()
+    for genre in values:
+        try:
+            if bool(pd.isna(genre)):
+                continue
+        except (TypeError, ValueError):
+            pass
+
+        text = str(genre).strip().casefold()
+        if text:
+            normalized.add(text)
+    return frozenset(normalized)
 
 
 def coerce_seed(seed, tracks=None):
@@ -190,6 +204,11 @@ def coerce_favorites(favorites, features):
         raise ValueError(f"喜爱歌曲缺少推荐特征：{missing}")
 
     cleaned = favorites.dropna(subset=features).copy()
+    if "track_id" in cleaned.columns:
+        normalized_ids = cleaned["track_id"].astype("string").str.strip()
+        identified = normalized_ids.notna() & normalized_ids.ne("")
+        duplicate_ids = identified & normalized_ids.duplicated(keep="first")
+        cleaned = cleaned.loc[~duplicate_ids]
     if cleaned.empty:
         return None
     return cleaned.reset_index(drop=True)

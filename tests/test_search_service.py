@@ -41,6 +41,27 @@ class SearchServiceTests(unittest.TestCase):
             ["歌名-精确", "歌名-开头", "歌手"],
         )
 
+    def test_search_keeps_same_title_tracks_from_different_albums(self):
+        another_album = self.data.iloc[0].copy()
+        another_album["track_id"] = "other-album-id"
+        another_album["album_name"] = "Another Album"
+        data = pd.concat(
+            [self.data, pd.DataFrame([another_album])],
+            ignore_index=True,
+        )
+
+        result = search.search_by_track_name(data, "love")
+
+        exact_matches = result.loc[result["track_name"] == "Love"]
+        self.assertEqual(
+            set(exact_matches["track_id"]),
+            {"exact-id", "other-album-id"},
+        )
+        self.assertEqual(
+            set(exact_matches["album_name"]),
+            {"Album", "Another Album"},
+        )
+
     def test_empty_query_returns_empty_result(self):
         result = search.search(self.data, "   ")
 

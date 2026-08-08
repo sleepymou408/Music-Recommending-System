@@ -74,7 +74,7 @@ def build_pseudo_favorites(
 
 
 def evaluate_weights(
-    data: pd.DataFrame,
+    catalog: pd.DataFrame | mr.RecommendationIndex,
     seeds: pd.DataFrame,
     favorites_by_seed: dict[str, pd.DataFrame],
     genre_weight: float,
@@ -87,7 +87,7 @@ def evaluate_weights(
     for _, seed in seeds.iterrows():
         seed_id = str(seed["track_id"])
         recs = mr.recommend_similar_songs(
-            data,
+            catalog,
             seed,
             top_n=top_n,
             features=features,
@@ -138,6 +138,7 @@ def grid_search_weights(
         len(data), size=min(n_seeds, len(data)), replace=False
     )
     seeds = data.iloc[seed_indices].reset_index(drop=True)
+    recommendation_index = mr.build_recommendation_index(data, features)
 
     favorites_by_seed = {}
     for i, (_, seed) in enumerate(seeds.iterrows()):
@@ -154,7 +155,7 @@ def grid_search_weights(
             if g + f > 1:
                 continue
             score = evaluate_weights(
-                data,
+                recommendation_index,
                 seeds,
                 favorites_by_seed,
                 genre_weight=g,
