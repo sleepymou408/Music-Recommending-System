@@ -3,6 +3,7 @@
 import math
 from numbers import Integral, Real
 
+import numpy as np
 import pandas as pd
 
 # 搜索和推荐结果需要展示的字段。
@@ -86,6 +87,91 @@ def normalize_keyword(query):
     if query is None:
         return ""
     return str(query).strip().casefold()
+
+
+def _normalized_text_series(values):
+    """生成用于歌曲身份比较的规范文本，合并多余空白并忽略大小写。"""
+    return (
+        values.astype("string")
+        .fillna("")
+        .str.strip()
+        .str.replace(r"\s+", " ", regex=True)
+        .str.casefold()
+    )
+
+
+def add_song_identity_columns(df):
+    """添加内部歌名与歌手键，用于识别不同专辑中的同一首歌。"""
+    missing = {"track_name", "artists"} - set(df.columns)
+    if missing:
+        raise ValueError(f"歌曲版本归并缺少字段：{sorted(missing)}")
+    result = df.copy()
+    result["_song_title_key"] = _normalized_text_series(result["track_name"])
+    result["_song_artist_key"] = _normalized_text_series(result["artists"])
+    return result
+
+
+def select_most_popular_song_versions(df):
+    """同歌名、同歌手的跨专辑版本只保留流行度最高的一首。
+
+    流行度相同时按 track_id 升序稳定选择；结果恢复输入中的相对顺序。
+    """
+    validate_unique_tracks(
+        df,
+        {"track_name", "artists", "popularity"},
+    )
+    result = add_song_identity_columns(df)
+    result["_source_order"] = np.arange(len(result))
+    result["_popularity_sort"] = pd.to_numeric(
+        result["popularity"], errors="coerce"
+    )
+    result = (
+        result.sort_values(
+            [
+                "_song_title_key",
+                "_song_artist_key",
+                "_popularity_sort",
+                "track_id",
+            ],
+            ascending=[True, True, False, True],
+            na_position="last",
+        )
+        .drop_duplicates(
+            subset=["_song_title_key", "_song_artist_key"],
+            keep="first",
+        )
+        .sort_values("_source_order")
+    )
+    return result.drop(
+        columns=[
+            "_song_title_key",
+            "_song_artist_key",
+            "_source_order",
+            "_popularity_sort",
+        ]
+    ).reset_index(drop=True)
+
+
+def select_canonical_track_for_id(df, track_id):
+    """将任意发行版本 ID 解析为同歌名同歌手的最高流行度版本。"""
+    validate_unique_tracks(
+        df,
+        {"track_name", "artists", "popularity"},
+    )
+    normalized_id = "" if track_id is None else str(track_id).strip()
+    matched = df.loc[df["track_id"].astype(str).eq(normalized_id)]
+    if matched.empty:
+        return df.iloc[0:0].copy()
+
+    keyed = add_song_identity_columns(df)
+    matched_index = matched.index[0]
+    title_key = keyed.at[matched_index, "_song_title_key"]
+    artist_key = keyed.at[matched_index, "_song_artist_key"]
+    same_song = keyed.loc[
+        keyed["_song_title_key"].eq(title_key)
+        & keyed["_song_artist_key"].eq(artist_key)
+    ].drop(columns=["_song_title_key", "_song_artist_key"])
+    return select_most_popular_song_versions(same_song)
 
 
 def normalize_features(features, default_features=None):

@@ -41,9 +41,31 @@ class SearchServiceTests(unittest.TestCase):
             ["歌名-精确", "歌名-开头", "歌手"],
         )
 
-    def test_search_keeps_same_title_tracks_from_different_albums(self):
+    def test_search_keeps_only_most_popular_cross_album_version(self):
         another_album = self.data.iloc[0].copy()
         another_album["track_id"] = "other-album-id"
+        another_album["album_name"] = "Another Album"
+        another_album["popularity"] = 95
+        data = pd.concat(
+            [self.data, pd.DataFrame([another_album])],
+            ignore_index=True,
+        )
+
+        result = search.search_by_track_name(data, "love")
+
+        exact_matches = result.loc[result["track_name"] == "Love"]
+        self.assertEqual(exact_matches["track_id"].tolist(), ["other-album-id"])
+        self.assertEqual(exact_matches["album_name"].tolist(), ["Another Album"])
+
+        resolved_by_old_id = search.search_by_id(data, "exact-id")
+        self.assertEqual(
+            resolved_by_old_id["track_id"].tolist(),
+            ["other-album-id"],
+        )
+
+    def test_equal_popularity_versions_use_track_id_as_tie_breaker(self):
+        another_album = self.data.iloc[0].copy()
+        another_album["track_id"] = "aaa-id"
         another_album["album_name"] = "Another Album"
         data = pd.concat(
             [self.data, pd.DataFrame([another_album])],
@@ -53,14 +75,7 @@ class SearchServiceTests(unittest.TestCase):
         result = search.search_by_track_name(data, "love")
 
         exact_matches = result.loc[result["track_name"] == "Love"]
-        self.assertEqual(
-            set(exact_matches["track_id"]),
-            {"exact-id", "other-album-id"},
-        )
-        self.assertEqual(
-            set(exact_matches["album_name"]),
-            {"Album", "Another Album"},
-        )
+        self.assertEqual(exact_matches["track_id"].tolist(), ["aaa-id"])
 
     def test_empty_query_returns_empty_result(self):
         result = search.search(self.data, "   ")

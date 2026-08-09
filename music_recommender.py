@@ -14,6 +14,7 @@ import search_service as ss
 from recommender_utils import (
     RECOMMENDATION_FACTORS,
     SEARCH_COLUMNS,
+    add_song_identity_columns,
     build_score_filter_mask,
     coerce_favorites,
     coerce_genres,
@@ -22,6 +23,7 @@ from recommender_utils import (
     normalize_genre_filter,
     normalize_keyword,
     print_results,
+    select_most_popular_song_versions,
     validate_min_popularity,
     validate_optional_positive_integer,
     validate_positive_integer,
@@ -76,7 +78,9 @@ def build_recommendation_index(
     features = tuple(normalize_features(features, RECOMMENDATION_FACTORS))
     validate_unique_tracks(df, set(SEARCH_COLUMNS) | set(features))
 
-    pool = df.dropna(subset=list(features)).reset_index(drop=True).copy()
+    pool = select_most_popular_song_versions(df).dropna(
+        subset=list(features)
+    ).reset_index(drop=True)
     if pool.empty:
         raise ValueError("有效推荐池为空，无法计算相似度")
 
@@ -226,6 +230,9 @@ def recommend_similar_songs(
     df 可以是原始歌曲 DataFrame，也可以是 build_recommendation_index() 生成的
     RecommendationIndex。重复推荐时使用后者可以复用全曲库标准化结果。
 
+    推荐池会将同歌名、同歌手的跨专辑记录归并为流行度最高的版本；
+    exclude_same_release=True 时还会排除种子歌曲的所有跨专辑版本。
+
     筛选参数（genres / exclude_explicit / min_popularity）：
     不满足条件的候选歌会在评分前排除，不再进入最终 Top-N。
 
@@ -336,22 +343,44 @@ def recommend_similar_songs(
             result = result.loc[~result["track_id"].isin(liked_ids)].copy()
 
     if (
+        favorite_rows is not None
+        and {"track_name", "artists"} <= set(favorite_rows.columns)
+    ):
+        favorite_keyed = add_song_identity_columns(favorite_rows)
+        favorite_song_keys = set(
+            zip(
+                favorite_keyed["_song_title_key"],
+                favorite_keyed["_song_artist_key"],
+                strict=False,
+            )
+        )
+        result_keyed = add_song_identity_columns(result)
+        liked_song_mask = pd.Series(
+            list(
+                zip(
+                    result_keyed["_song_title_key"],
+                    result_keyed["_song_artist_key"],
+                    strict=False,
+                )
+            ),
+            index=result.index,
+        ).isin(favorite_song_keys)
+        result = result.loc[~liked_song_mask].copy()
+
+    if (
         exclude_same_release
         and "track_name" in seed.index
         and "artists" in seed.index
-        and "album_name" in seed.index
     ):
         seed_title = normalize_keyword(seed["track_name"])
         seed_artists = normalize_keyword(seed["artists"])
-        seed_album = normalize_keyword(seed["album_name"])
-        same_release = (
+        same_song = (
             result["track_name"].fillna("").str.casefold().eq(seed_title)
             & result["artists"].fillna("").str.casefold().eq(seed_artists)
-            & result["album_name"].fillna("").str.casefold().eq(seed_album)
         )
-        # 同名歌曲可能收录在不同专辑中；只过滤同一专辑里的重复版本，
-        # 不把“歌名 + 歌手”误当成全局唯一标识。
-        result = result.loc[~same_release].copy()
+        # 推荐池已经只保留同歌名、同歌手的最高流行度版本；若种子是其他
+        # 发行版本，仍要排除其对应的最高流行度版本，避免把同一首歌推荐回来。
+        result = result.loc[~same_song].copy()
 
     filter_mask = build_score_filter_mask(
         result,

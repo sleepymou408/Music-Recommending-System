@@ -139,18 +139,14 @@ class RecommenderTests(unittest.TestCase):
 
         self.assertEqual(result["track_id"].tolist(), ["far-rock"])
 
-    def test_same_title_in_another_album_remains_a_candidate(self):
-        seed = self.data.loc[self.data["track_id"] == "seed"].iloc[0]
-        same_album = seed.copy()
-        same_album["track_id"] = "same-album-id"
-        another_album = seed.copy()
+    def test_recommendation_keeps_most_popular_cross_album_version(self):
+        original = self.data.loc[self.data["track_id"] == "one"].iloc[0]
+        another_album = original.copy()
         another_album["track_id"] = "another-album-id"
         another_album["album_name"] = "Another Album"
+        another_album["popularity"] = 99
         data = pd.concat(
-            [
-                self.data,
-                pd.DataFrame([same_album, another_album]),
-            ],
+            [self.data, pd.DataFrame([another_album])],
             ignore_index=True,
         )
 
@@ -161,8 +157,29 @@ class RecommenderTests(unittest.TestCase):
             features=self.features,
         )
 
-        self.assertNotIn("same-album-id", result["track_id"].tolist())
         self.assertIn("another-album-id", result["track_id"].tolist())
+        self.assertNotIn("one", result["track_id"].tolist())
+
+    def test_seed_cross_album_versions_are_not_recommended_back(self):
+        seed = self.data.loc[self.data["track_id"] == "seed"].iloc[0]
+        another_album = seed.copy()
+        another_album["track_id"] = "seed-high-version"
+        another_album["album_name"] = "Another Album"
+        another_album["popularity"] = 99
+        data = pd.concat(
+            [self.data, pd.DataFrame([another_album])],
+            ignore_index=True,
+        )
+
+        result = recommender.recommend_similar_songs(
+            data,
+            "seed",
+            top_n=len(data),
+            features=self.features,
+        )
+
+        self.assertNotIn("seed", result["track_id"].tolist())
+        self.assertNotIn("seed-high-version", result["track_id"].tolist())
 
     def test_recommendation_enriches_search_result_seed(self):
         seed = search.search(self.data, "seed", top_n=1).iloc[0]
@@ -183,6 +200,28 @@ class RecommenderTests(unittest.TestCase):
 
         self.assertIn("喜爱相似度", result.columns)
         self.assertNotIn("four", result["track_id"].tolist())
+
+    def test_favorite_excludes_higher_popularity_version_of_same_song(self):
+        favorite = self.data.loc[self.data["track_id"] == "one"]
+        higher_version = favorite.iloc[0].copy()
+        higher_version["track_id"] = "one-high-version"
+        higher_version["album_name"] = "Another Album"
+        higher_version["popularity"] = 99
+        data = pd.concat(
+            [self.data, pd.DataFrame([higher_version])],
+            ignore_index=True,
+        )
+
+        result = recommender.recommend_similar_songs(
+            data,
+            "seed",
+            top_n=len(data),
+            features=self.features,
+            favorites=favorite,
+        )
+
+        self.assertNotIn("one", result["track_id"].tolist())
+        self.assertNotIn("one-high-version", result["track_id"].tolist())
 
     def test_favorites_are_deduplicated_by_track_id(self):
         favorite = self.data.loc[self.data["track_id"] == "four"]

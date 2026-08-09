@@ -6,6 +6,8 @@ import pandas as pd
 from recommender_utils import (
     SEARCH_COLUMNS,
     normalize_keyword,
+    select_canonical_track_for_id,
+    select_most_popular_song_versions,
     validate_positive_integer,
     validate_unique_tracks,
 )
@@ -21,9 +23,11 @@ MATCH_PRIORITY = {
 
 
 def prepare_search_base(df):
-    """提取唯一歌曲表中的搜索展示字段。"""
+    """提取搜索字段，并将跨专辑同歌归并为最高流行度版本。"""
     validate_unique_tracks(df, SEARCH_COLUMNS)
-    return df.loc[:, SEARCH_COLUMNS].copy()
+    return select_most_popular_song_versions(
+        df.loc[:, SEARCH_COLUMNS].copy()
+    )
 
 
 def _empty_search_result(base):
@@ -76,11 +80,12 @@ def _search_artist_in_base(base, keyword):
 
 
 def search_by_id(df, query):
-    """按 track_id 精确搜索歌曲。"""
-    base = prepare_search_base(df)
+    """按 track_id 搜索，并返回该歌曲的最高流行度发行版本。"""
+    validate_unique_tracks(df, SEARCH_COLUMNS)
     track_id = "" if query is None else str(query).strip()
-
-    result = base.loc[base["track_id"] == track_id].copy()
+    result = select_canonical_track_for_id(df, track_id).loc[
+        :, SEARCH_COLUMNS
+    ]
     result["匹配方式"] = "ID"
     return result.reset_index(drop=True)
 
@@ -100,14 +105,15 @@ def search_by_artist(df, query):
 def search(df, query, top_n=10):
     """统一搜索入口：输入歌名、track_id 或歌手名。"""
     top_n = validate_positive_integer(top_n, "top_n")
-    base = prepare_search_base(df)
-
     track_id = "" if query is None else str(query).strip()
-    id_hits = base.loc[base["track_id"] == track_id].copy()
+    id_hits = select_canonical_track_for_id(df, track_id).loc[
+        :, SEARCH_COLUMNS
+    ]
     if not id_hits.empty:
         id_hits["匹配方式"] = "ID"
         return id_hits.head(top_n).reset_index(drop=True)
 
+    base = prepare_search_base(df)
     keyword = normalize_keyword(query)
     if not keyword:
         return _empty_search_result(base)
