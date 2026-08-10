@@ -8,6 +8,7 @@ from views import (
     render_genre_explorer,
     render_home,
     render_recommendation,
+    render_track_search,
 )
 
 
@@ -19,6 +20,7 @@ class AppStructureTests(unittest.TestCase):
     def test_page_router_uses_view_modules(self):
         expected = (
             render_home,
+            render_track_search,
             render_genre_explorer,
             render_recommendation,
             render_analytics,

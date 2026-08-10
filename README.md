@@ -103,15 +103,16 @@
 ## 网页应用
 
 `app.py` 提供轻量的 Streamlit 应用入口、数据文件错误提示、深色界面样式和
-五个菜单路由；`app_cache.py` 统一负责数据加载与缓存，具体页面位于 `views/`：
+六个菜单路由；`app_cache.py` 统一负责数据加载与缓存，具体页面位于 `views/`：
 
 | 页面 | 当前状态 |
 |---|---|
 | 首页 | 已显示唯一歌曲数、标签数和流行度范围 |
+| 歌曲搜索 | 已支持独立检索、可点击搜索结果和歌曲简介详情页 |
 | 标签探索 | 已完成统计指标、规则描述、雷达图、热门歌曲和典型歌曲榜单 |
 | 智能推荐 | 已完成搜索、种子选择、临时喜爱、筛选、推荐计算和结果展示 |
 | 数据分析 | 已完成四项分析、五张图表、指标、结论和限制说明 |
-| 项目说明 | 已提供数据来源、启动命令和项目说明 |
+| 项目说明 | 已说明数据来源、预处理、四项分析、推荐方法与主要限制 |
 
 智能推荐页会缓存全曲库标准化索引，重复推荐时不再重新构建特征矩阵。临时喜爱
 歌曲使用 `st.session_state` 保存在当前浏览器会话中，可以添加和移除，并会参与
@@ -223,9 +224,10 @@ Music-Recommending-System/
 ├── app_config.py                  # 应用常量、数据路径与菜单定义
 ├── app_cache.py                   # Streamlit 缓存与业务服务适配层
 ├── app_helpers.py                 # 公共图表和歌曲表格展示辅助函数
-├── views/                         # 五个 Streamlit 页面
+├── views/                         # 六个 Streamlit 页面
 │   ├── __init__.py
 │   ├── home.py
+│   ├── track_search.py
 │   ├── genre_explorer.py
 │   ├── recommendation.py
 │   ├── analytics.py
@@ -239,12 +241,14 @@ Music-Recommending-System/
 ├── analysis_service.py            # 流行度相关性分析与基础图表
 ├── tests/
 │   ├── test_analysis_service.py
+│   ├── test_about_view.py
 │   ├── test_app_helpers.py
 │   ├── test_app_structure.py
 │   ├── test_data_services.py
 │   ├── test_genre_service.py
 │   ├── test_music_recommender.py
 │   ├── test_search_service.py
+│   ├── test_track_search_view.py
 │   └── test_tune_recommendation_weights.py
 ├── RECOMMENDER_DESIGN.md           # 推荐算法与调参设计说明
 ├── requirements.txt               # 固定版本的运行依赖
@@ -310,13 +314,14 @@ python tune_recommendation_weights.py
 python -m unittest discover -s tests -v
 ```
 
-当前测试集包含 55 项测试，分别覆盖应用菜单路由、歌曲聚合、跨专辑同歌版本归并、流派关系展开、
+当前测试集包含 59 项测试，分别覆盖应用菜单路由、独立歌曲搜索详情、项目说明页关键词、
+歌曲聚合、跨专辑同歌版本归并、流派关系展开、
 标签查询与画像、
 热门及典型歌曲选择、搜索匹配与去重、全候选精确评分、种子歌曲兼容、收藏画像、
 推荐筛选、多样性限制、网页展示辅助逻辑、异常参数和权重网格搜索，以及分析
 数据结构和五张图表的 Figure 生命周期。
 
-使用完整 `dataset.csv` 的回归验证结果：预处理后得到 89,740 首唯一歌曲；五个菜单
+使用完整 `dataset.csv` 的回归验证结果：预处理后得到 89,740 首唯一歌曲；六个菜单
 均能加载且没有未捕获异常；搜索 `Taylor Swift` 可返回 10 条结果，设置种子和一首
 不同的临时喜爱歌曲后可生成 30 首推荐，收藏画像正常参与评分。
 
@@ -334,14 +339,14 @@ python -m unittest discover -s tests -v
 | 标签探索服务 | 已完成并接入网页 |
 | 四项数据分析和五张图表 | 已完成并接入网页 |
 | Streamlit 应用入口与菜单 | 已完成，并已拆分配置、缓存、辅助函数和页面模块 |
-| Streamlit 各功能页面 | 三个主要功能页均已完成 |
-| 自动化测试 | 已有 55 项，覆盖应用路由、服务和页面辅助逻辑；完整页面交互测试待补 |
+| Streamlit 各功能页面 | 独立搜索、标签探索、智能推荐和数据分析四个主要功能页均已完成 |
+| 自动化测试 | 已有 59 项，覆盖应用路由、歌曲详情、项目说明、服务和页面辅助逻辑；完整页面交互测试待补 |
 
 ## 后续计划
 
 1. 增加完整预处理和更细致的网页端到端测试；
 2. 整理作业报告所需的实际分析结论和页面截图；
-3. 完成五个菜单的最终演示验收和提交前检查。
+3. 完成六个菜单的最终演示验收和提交前检查。
 
 ## 数据与功能限制
 
