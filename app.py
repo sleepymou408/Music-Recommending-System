@@ -11,6 +11,7 @@ from views import (
     render_genre_explorer,
     render_home,
     render_recommendation,
+    render_track_search,
 )
 
 
@@ -46,9 +47,9 @@ def configure_page() -> None:
 
 
 def render_sidebar() -> str:
-    """渲染五个固定菜单入口并返回当前选择。"""
+    """渲染六个固定菜单入口并返回当前选择。"""
     with st.sidebar:
-        st.markdown("## 🎵 音乐推荐")
+        st.markdown("##音乐推荐系统 by sleepymou")
         st.caption("探索 114 个流派与场景标签")
         page = st.radio(
             "功能菜单",
@@ -62,10 +63,11 @@ def render_sidebar() -> str:
 
 PAGE_RENDERERS = {
     MENU_ITEMS[0]: render_home,
-    MENU_ITEMS[1]: render_genre_explorer,
-    MENU_ITEMS[2]: render_recommendation,
-    MENU_ITEMS[3]: render_analytics,
-    MENU_ITEMS[4]: render_about,
+    MENU_ITEMS[1]: render_track_search,
+    MENU_ITEMS[2]: render_genre_explorer,
+    MENU_ITEMS[3]: render_recommendation,
+    MENU_ITEMS[4]: render_analytics,
+    MENU_ITEMS[5]: render_about,
 }
 
 
