@@ -1,5 +1,6 @@
 """智能推荐页。"""
 
+import math
 from typing import Any
 
 import pandas as pd
@@ -17,23 +18,110 @@ from app_helpers import (
     track_option_labels,
     tracks_for_ids,
 )
+from recommender_utils import RECOMMENDATION_FACTORS
 
 
+CATALOG_SEED_MODE = "曲库歌曲"
+CUSTOM_SEED_MODE = "自定义歌曲特征"
+SEED_MODE_KEY = "recommendation_seed_mode"
 SEARCH_RESULTS_KEY = "recommendation_search_results"
 SEED_TRACK_ID_KEY = "recommendation_seed_track_id"
+CUSTOM_SEED_KEY = "recommendation_custom_seed"
 FAVORITE_IDS_KEY = "recommendation_favorite_ids"
 RESULTS_KEY = "recommendation_results"
 CONTEXT_KEY = "recommendation_context"
 FEEDBACK_KEY = "recommendation_feedback"
 
 SESSION_DEFAULTS = {
+    SEED_MODE_KEY: CATALOG_SEED_MODE,
     SEARCH_RESULTS_KEY: None,
     SEED_TRACK_ID_KEY: None,
+    CUSTOM_SEED_KEY: None,
     FAVORITE_IDS_KEY: [],
     RESULTS_KEY: None,
     CONTEXT_KEY: None,
     FEEDBACK_KEY: None,
 }
+
+CUSTOM_FEATURE_LABELS = {
+    "danceability": "舞蹈性",
+    "energy": "能量",
+    "loudness": "响度",
+    "speechiness": "语言性",
+    "acousticness": "原声性",
+    "instrumentalness": "器乐性",
+    "liveness": "现场感",
+    "valence": "愉悦度",
+    "tempo": "节奏",
+    "duration_min": "时长",
+}
+
+CUSTOM_FEATURE_RANGES = {
+    "danceability": (0.0, 1.0),
+    "energy": (0.0, 1.0),
+    "loudness": (-60.0, 5.0),
+    "speechiness": (0.0, 1.0),
+    "acousticness": (0.0, 1.0),
+    "instrumentalness": (0.0, 1.0),
+    "liveness": (0.0, 1.0),
+    "valence": (0.0, 1.0),
+    "tempo": (0.0, 250.0),
+    "duration_min": (0.5, 15.0),
+}
+
+
+def build_custom_seed(
+    feature_values: dict[str, float],
+    genres: list[str] | tuple[str, ...],
+) -> pd.Series:
+    """构造不依赖曲库 track_id 的虚拟种子歌曲。"""
+    missing = [
+        feature
+        for feature in RECOMMENDATION_FACTORS
+        if feature not in feature_values
+    ]
+    if missing:
+        raise ValueError(f"自定义种子缺少推荐特征：{missing}")
+
+    normalized_values = {}
+    for feature in RECOMMENDATION_FACTORS:
+        value = feature_values[feature]
+        if isinstance(value, bool):
+            raise TypeError(f"{CUSTOM_FEATURE_LABELS[feature]}必须是数值")
+        try:
+            numeric_value = float(value)
+        except (TypeError, ValueError) as exc:
+            raise TypeError(
+                f"{CUSTOM_FEATURE_LABELS[feature]}必须是数值"
+            ) from exc
+        if not math.isfinite(numeric_value):
+            raise ValueError(
+                f"{CUSTOM_FEATURE_LABELS[feature]}必须是有限数值"
+            )
+        minimum, maximum = CUSTOM_FEATURE_RANGES[feature]
+        if not minimum <= numeric_value <= maximum:
+            raise ValueError(
+                f"{CUSTOM_FEATURE_LABELS[feature]}必须在 "
+                f"{minimum:g} 到 {maximum:g} 之间"
+            )
+        normalized_values[feature] = numeric_value
+
+    normalized_genres = tuple(
+        dict.fromkeys(
+            str(genre).strip()
+            for genre in genres
+            if str(genre).strip()
+        )
+    )
+    return pd.Series(
+        {
+            "track_name": "自定义目标歌曲",
+            "artists": "用户设定",
+            "album_name": "虚拟种子",
+            "track_genre": normalized_genres,
+            **normalized_values,
+        }
+    )
 
 
 def _initialize_state() -> None:
@@ -128,7 +216,7 @@ def _render_search_results(search_results: pd.DataFrame) -> None:
 
 def _render_search(data: pd.DataFrame) -> None:
     """渲染歌曲搜索表单和结果操作区。"""
-    st.subheader("1. 搜索歌曲")
+    st.markdown("#### 搜索曲库歌曲")
     with st.form("recommendation_search_form"):
         query = st.text_input(
             "输入歌曲 ID、歌名或歌手名",
@@ -154,8 +242,197 @@ def _render_search(data: pd.DataFrame) -> None:
         _render_search_results(search_results)
 
 
-def _resolve_seed(data: pd.DataFrame) -> tuple[str | None, pd.DataFrame]:
-    """取得当前有效种子歌曲；失效的 ID 会从会话中移除。"""
+def _custom_seed_default(
+    custom_seed: pd.Series | None,
+    feature: str,
+    fallback: float,
+) -> float:
+    """从已保存的虚拟种子读取控件默认值。"""
+    if custom_seed is None or feature not in custom_seed.index:
+        return fallback
+    value = pd.to_numeric(
+        pd.Series([custom_seed[feature]]),
+        errors="coerce",
+    ).iloc[0]
+    if pd.isna(value) or not math.isfinite(float(value)):
+        return fallback
+    return float(value)
+
+
+def _render_custom_seed_builder(data: pd.DataFrame) -> None:
+    """展示自定义特征表单，并保存一首虚拟种子歌曲。"""
+    st.markdown("#### 构造自定义目标歌曲")
+    st.write(
+        "调整下列特征后，系统会把它们组合成一首虚拟种子歌。"
+        "这首歌不会写入数据集，推荐结果仍然来自真实曲库。"
+    )
+    st.caption(
+        "0–1 特征越靠右表示该属性越明显；标签可不选，"
+        "不选时推荐器会自动把标签权重分配给其他有效信号。"
+    )
+
+    saved_seed = st.session_state[CUSTOM_SEED_KEY]
+    custom_seed = saved_seed if isinstance(saved_seed, pd.Series) else None
+    default_genres = (
+        list(custom_seed.get("track_genre", ()))
+        if custom_seed is not None
+        else []
+    )
+    genre_options = all_genres(data)
+
+    with st.form("custom_recommendation_seed_form"):
+        left_column, right_column = st.columns(2)
+        with left_column:
+            danceability = st.slider(
+                "舞蹈性",
+                0.0,
+                1.0,
+                _custom_seed_default(custom_seed, "danceability", 0.50),
+                0.05,
+                help="越高越适合随节奏舞动。",
+                key="custom_seed_danceability",
+            )
+            energy = st.slider(
+                "能量",
+                0.0,
+                1.0,
+                _custom_seed_default(custom_seed, "energy", 0.50),
+                0.05,
+                help="越高通常听感越活跃、强烈。",
+                key="custom_seed_energy",
+            )
+            valence = st.slider(
+                "愉悦度",
+                0.0,
+                1.0,
+                _custom_seed_default(custom_seed, "valence", 0.50),
+                0.05,
+                help="越高越偏积极、明快的音乐表达。",
+                key="custom_seed_valence",
+            )
+            acousticness = st.slider(
+                "原声性",
+                0.0,
+                1.0,
+                _custom_seed_default(custom_seed, "acousticness", 0.30),
+                0.05,
+                help="越高越偏向原声乐器和自然录音质感。",
+                key="custom_seed_acousticness",
+            )
+            duration_min = st.slider(
+                "时长（分钟）",
+                0.5,
+                15.0,
+                _custom_seed_default(custom_seed, "duration_min", 3.50),
+                0.10,
+                key="custom_seed_duration",
+            )
+        with right_column:
+            loudness = st.slider(
+                "响度（dB）",
+                -60.0,
+                5.0,
+                _custom_seed_default(custom_seed, "loudness", -8.0),
+                0.5,
+                help="越接近 0 dB 通常整体听感越响。",
+                key="custom_seed_loudness",
+            )
+            speechiness = st.slider(
+                "语言性",
+                0.0,
+                1.0,
+                _custom_seed_default(custom_seed, "speechiness", 0.10),
+                0.05,
+                help="越高表示口语、说唱或讲话内容越明显。",
+                key="custom_seed_speechiness",
+            )
+            instrumentalness = st.slider(
+                "器乐性",
+                0.0,
+                1.0,
+                _custom_seed_default(custom_seed, "instrumentalness", 0.05),
+                0.05,
+                help="越高表示歌曲越可能不含人声。",
+                key="custom_seed_instrumentalness",
+            )
+            liveness = st.slider(
+                "现场感",
+                0.0,
+                1.0,
+                _custom_seed_default(custom_seed, "liveness", 0.15),
+                0.05,
+                help="越高表示录音越可能具有现场表演特征。",
+                key="custom_seed_liveness",
+            )
+            tempo = st.slider(
+                "节奏（BPM）",
+                0.0,
+                250.0,
+                _custom_seed_default(custom_seed, "tempo", 120.0),
+                1.0,
+                key="custom_seed_tempo",
+            )
+
+        selected_genres = st.multiselect(
+            "目标标签（可不选）",
+            genre_options,
+            default=[
+                genre for genre in default_genres if genre in genre_options
+            ],
+            help="选择后，标签 Jaccard 相似度会参与最终匹配度。",
+            key="custom_seed_genres",
+        )
+        submitted = st.form_submit_button(
+            "应用自定义歌曲特征",
+            type="primary",
+            width="stretch",
+        )
+
+    if submitted:
+        feature_values = {
+            "danceability": danceability,
+            "energy": energy,
+            "loudness": loudness,
+            "speechiness": speechiness,
+            "acousticness": acousticness,
+            "instrumentalness": instrumentalness,
+            "liveness": liveness,
+            "valence": valence,
+            "tempo": tempo,
+            "duration_min": duration_min,
+        }
+        try:
+            st.session_state[CUSTOM_SEED_KEY] = build_custom_seed(
+                feature_values,
+                selected_genres,
+            )
+        except (TypeError, ValueError) as exc:
+            st.error("无法创建自定义目标歌曲")
+            st.warning(str(exc))
+        else:
+            _invalidate_recommendation()
+            st.success("已应用自定义歌曲特征，可以继续设置筛选并生成推荐。")
+
+
+def _render_seed_mode(data: pd.DataFrame) -> str:
+    """选择真实歌曲或自定义特征，并展示对应输入区域。"""
+    st.subheader("1. 选择推荐目标")
+    seed_mode = st.radio(
+        "种子歌曲来源",
+        (CATALOG_SEED_MODE, CUSTOM_SEED_MODE),
+        horizontal=True,
+        key=SEED_MODE_KEY,
+        on_change=_invalidate_recommendation,
+    )
+    if seed_mode == CATALOG_SEED_MODE:
+        _render_search(data)
+    else:
+        _render_custom_seed_builder(data)
+    return seed_mode
+
+
+def _resolve_catalog_seed(data: pd.DataFrame) -> tuple[str | None, pd.DataFrame]:
+    """取得当前有效曲库种子；失效的 ID 会从会话中移除。"""
     seed_track_id = st.session_state[SEED_TRACK_ID_KEY]
     seed_rows = tracks_for_ids(
         data,
@@ -230,30 +507,52 @@ def _render_favorites(
 
 def _render_seed_and_favorites(
     data: pd.DataFrame,
-) -> tuple[str | None, list[str]]:
-    """展示种子歌曲和临时喜爱，并返回当前有效 ID。"""
-    seed_track_id, seed_rows = _resolve_seed(data)
+    seed_mode: str,
+) -> tuple[str | pd.Series | None, list[str]]:
+    """展示当前推荐目标和临时喜爱，并返回有效种子。"""
+    seed_track_id, seed_rows = _resolve_catalog_seed(data)
+    custom_seed = st.session_state[CUSTOM_SEED_KEY]
 
-    st.subheader("2. 种子歌曲与临时喜爱")
-    if seed_track_id is None:
+    st.subheader("2. 推荐目标与临时喜爱")
+    if seed_mode == CUSTOM_SEED_MODE:
+        if not isinstance(custom_seed, pd.Series):
+            seed: str | pd.Series | None = None
+            st.info("请先调整特征，并点击“应用自定义歌曲特征”。")
+        else:
+            seed = custom_seed
+            genres = format_genres(custom_seed.get("track_genre")) or "未设置"
+            st.success(
+                "当前推荐目标：**自定义歌曲特征**；"
+                f"节奏 {custom_seed['tempo']:.0f} BPM，"
+                f"时长 {custom_seed['duration_min']:.1f} 分钟，"
+                f"标签：{genres}。"
+            )
+            st.caption(
+                "该虚拟种子没有 track_id，也不会加入或修改 dataset.csv。"
+            )
+    elif seed_track_id is None:
+        seed = None
         st.info("请先搜索歌曲，并点击“设为种子歌曲”。")
     else:
-        seed = seed_rows.iloc[0]
+        seed_row = seed_rows.iloc[0]
         st.success(
-            f"当前种子歌曲：**{seed['track_name']}** — {seed['artists']}，"
-            f"专辑《{seed['album_name']}》，标签：{format_genres(seed['track_genre'])}。"
+            f"当前种子歌曲：**{seed_row['track_name']}** — {seed_row['artists']}，"
+            f"专辑《{seed_row['album_name']}》，"
+            f"标签：{format_genres(seed_row['track_genre'])}。"
         )
+        seed = seed_track_id
 
     favorite_ids, favorite_rows = _resolve_favorites(data)
     favorite_ids, _ = _render_favorites(data, favorite_ids, favorite_rows)
-    return seed_track_id, favorite_ids
+    return seed, favorite_ids
 
 
 def _generate_recommendations(
     data: pd.DataFrame,
-    seed_track_id: str,
+    seed: str | pd.Series,
     favorite_ids: list[str],
     *,
+    seed_mode: str,
     top_n: int,
     selected_genres: list[str],
     exclude_explicit: bool,
@@ -267,7 +566,7 @@ def _generate_recommendations(
             recommendation_index = prepare_recommendation_index(data)
             recommendations = recommender.recommend_similar_songs(
                 recommendation_index,
-                seed_track_id,
+                seed,
                 top_n=top_n,
                 genres=selected_genres,
                 exclude_explicit=exclude_explicit,
@@ -281,8 +580,10 @@ def _generate_recommendations(
         return
 
     st.session_state[RESULTS_KEY] = recommendations
+    seed_track_id = seed if isinstance(seed, str) else ""
     st.session_state[CONTEXT_KEY] = {
         "seed_track_id": seed_track_id,
+        "seed_mode": seed_mode,
         "top_n": top_n,
         "genres": tuple(selected_genres),
         "exclude_explicit": exclude_explicit,
@@ -293,13 +594,14 @@ def _generate_recommendations(
 
 def _render_generator(
     data: pd.DataFrame,
-    seed_track_id: str | None,
+    seed: str | pd.Series | None,
     favorite_ids: list[str],
+    seed_mode: str,
 ) -> None:
     """展示筛选表单并在提交时生成推荐。"""
     st.subheader("3. 设置筛选并生成推荐")
-    if seed_track_id is None:
-        st.warning("选择种子歌曲后，推荐筛选选项会显示在这里。")
+    if seed is None:
+        st.warning("确定推荐目标后，推荐筛选选项会显示在这里。")
         return
 
     with st.form("recommendation_filter_form"):
@@ -340,8 +642,9 @@ def _render_generator(
     if recommend_submitted:
         _generate_recommendations(
             data,
-            seed_track_id,
+            seed,
             favorite_ids,
+            seed_mode=seed_mode,
             top_n=top_n,
             selected_genres=selected_genres,
             exclude_explicit=exclude_explicit,
@@ -357,7 +660,7 @@ def _render_result_metrics(
     active_favorites = [
         track_id
         for track_id in context["favorite_ids"]
-        if track_id != context["seed_track_id"]
+        if track_id != context.get("seed_track_id", "")
     ]
     result_metrics = st.columns(4)
     result_metrics[0].metric("推荐歌曲", len(recommendations))
@@ -391,6 +694,12 @@ def _render_results() -> None:
         )
         return
 
+    if context.get("seed_mode") == CUSTOM_SEED_MODE:
+        st.info(
+            "本次结果使用用户构造的虚拟种子歌进行匹配；"
+            "虚拟种子本身不属于数据集，也不会出现在推荐列表中。"
+        )
+
     _render_result_metrics(recommendations, context)
     display = track_display(recommendations)
     score_columns = {
@@ -422,8 +731,14 @@ def _render_results() -> None:
     selected_filter_text = (
         "、".join(context["genres"]) if context["genres"] else "不限标签"
     )
+    seed_text = (
+        "自定义歌曲特征"
+        if context.get("seed_mode") == CUSTOM_SEED_MODE
+        else "曲库种子歌曲"
+    )
     st.caption(
-        f"本次条件：{selected_filter_text}；最低流行度 {context['min_popularity']}；"
+        f"本次目标：{seed_text}；条件：{selected_filter_text}；"
+        f"最低流行度 {context['min_popularity']}；"
         f"{'排除' if context['exclude_explicit'] else '允许'}显式内容。"
     )
 
@@ -434,15 +749,17 @@ def _render_score_explanation() -> None:
         st.markdown(
             "默认综合音频相似度、种子标签 Jaccard 相似度和临时喜爱画像相似度。"
             "当前权重为音频 **0.55**、标签 **0.15**、喜爱画像 **0.30**；"
-            "没有有效喜爱歌曲时会移除喜爱权重并自动归一化其余权重。"
+            "没有有效喜爱歌曲或自定义种子没有标签时，会移除对应权重并自动"
+            "归一化其余权重。自定义种子只作为匹配目标，不会写入曲库。"
         )
 
 
 def render_recommendation(data: pd.DataFrame) -> None:
-    """渲染搜索、种子、喜爱、筛选和推荐结果完整流程。"""
+    """渲染真实或自定义种子、喜爱、筛选和推荐结果完整流程。"""
     st.title("✨ 智能推荐")
     st.write(
-        "搜索并选择一首种子歌曲，再通过音频特征、标签和临时喜爱歌曲发现相似音乐。"
+        "选择一首曲库歌曲，或自行构造一首虚拟种子歌，"
+        "再通过音频特征、标签和临时喜爱歌曲发现相似音乐。"
     )
     st.caption(
         "推荐结果来自当前静态数据集；同歌手同歌名的跨专辑版本只保留流行度最高的一首，"
@@ -450,8 +767,8 @@ def render_recommendation(data: pd.DataFrame) -> None:
     )
 
     _initialize_state()
-    _render_search(data)
-    seed_track_id, favorite_ids = _render_seed_and_favorites(data)
-    _render_generator(data, seed_track_id, favorite_ids)
+    seed_mode = _render_seed_mode(data)
+    seed, favorite_ids = _render_seed_and_favorites(data, seed_mode)
+    _render_generator(data, seed, favorite_ids, seed_mode)
     _render_results()
     _render_score_explanation()
