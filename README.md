@@ -102,8 +102,8 @@
 
 ## 网页应用
 
-`app.py` 已经提供可运行的 Streamlit 应用入口，包括统一的数据加载与缓存、
-数据文件错误提示、深色界面样式和五个菜单入口：
+`app.py` 提供轻量的 Streamlit 应用入口、数据文件错误提示、深色界面样式和
+五个菜单路由；`app_cache.py` 统一负责数据加载与缓存，具体页面位于 `views/`：
 
 | 页面 | 当前状态 |
 |---|---|
@@ -167,7 +167,7 @@ GRADE = I(filter) × ((1 - g - f) × S_audio
 | 原始记录数 | 114,000 |
 | 字段数 | 21 |
 | 流派与场景标签数 | 114 |
-| 唯一 `track_id` 数 | 89,741 |
+| 预处理后唯一 `track_id` 数 | 89,740 |
 | `popularity` 范围 | 0–100 |
 
 数据集除 `rock`、`jazz` 等音乐流派外，也包含 `happy`、`study`、`sleep`
@@ -219,7 +219,17 @@ Music-Recommending-System/
 
 ```text
 Music-Recommending-System/
-├── app.py                         # Streamlit 应用入口
+├── app.py                         # Streamlit 应用外壳、菜单路由与错误处理
+├── app_config.py                  # 应用常量、数据路径与菜单定义
+├── app_cache.py                   # Streamlit 缓存与业务服务适配层
+├── app_helpers.py                 # 公共图表和歌曲表格展示辅助函数
+├── views/                         # 五个 Streamlit 页面
+│   ├── __init__.py
+│   ├── home.py
+│   ├── genre_explorer.py
+│   ├── recommendation.py
+│   ├── analytics.py
+│   └── about.py
 ├── data_preprocessor.py           # 数据读取、清洗与歌曲聚合
 ├── music_recommender.py           # 相似歌曲推荐和命令行入口
 ├── search_service.py              # 歌曲 ID、歌名和歌手搜索
@@ -228,7 +238,11 @@ Music-Recommending-System/
 ├── genre_service.py               # 流派统计与歌曲—流派关系展开
 ├── analysis_service.py            # 流行度相关性分析与基础图表
 ├── tests/
+│   ├── test_analysis_service.py
+│   ├── test_app_helpers.py
+│   ├── test_app_structure.py
 │   ├── test_data_services.py
+│   ├── test_genre_service.py
 │   ├── test_music_recommender.py
 │   ├── test_search_service.py
 │   └── test_tune_recommendation_weights.py
@@ -236,6 +250,12 @@ Music-Recommending-System/
 ├── requirements.txt               # 固定版本的运行依赖
 └── README.md
 ```
+
+展示层采用单向依赖：`app.py` 负责应用启动和页面路由，`views/` 负责页面交互，
+`app_cache.py` 负责将业务服务接入 Streamlit 缓存，`app_helpers.py` 提供无业务状态的
+展示辅助函数。页面模块只调用缓存适配层、公共辅助函数和既有业务服务，不反向导入
+`app.py`，从而避免循环依赖。数据处理、搜索、分析和推荐算法继续保持为独立服务，
+不依赖 Streamlit 页面。
 
 ## 安装与运行
 
@@ -290,11 +310,15 @@ python tune_recommendation_weights.py
 python -m unittest discover -s tests -v
 ```
 
-当前测试集包含 53 项测试，分别覆盖歌曲聚合、跨专辑同歌版本归并、流派关系展开、
+当前测试集包含 55 项测试，分别覆盖应用菜单路由、歌曲聚合、跨专辑同歌版本归并、流派关系展开、
 标签查询与画像、
 热门及典型歌曲选择、搜索匹配与去重、全候选精确评分、种子歌曲兼容、收藏画像、
 推荐筛选、多样性限制、网页展示辅助逻辑、异常参数和权重网格搜索，以及分析
 数据结构和五张图表的 Figure 生命周期。
+
+使用完整 `dataset.csv` 的回归验证结果：预处理后得到 89,740 首唯一歌曲；五个菜单
+均能加载且没有未捕获异常；搜索 `Taylor Swift` 可返回 10 条结果，设置种子和一首
+不同的临时喜爱歌曲后可生成 30 首推荐，收藏画像正常参与评分。
 
 ## 当前开发状态
 
@@ -309,9 +333,9 @@ python -m unittest discover -s tests -v
 | 内置风格预设 | 不在当前版本范围内 |
 | 标签探索服务 | 已完成并接入网页 |
 | 四项数据分析和五张图表 | 已完成并接入网页 |
-| Streamlit 应用入口与菜单 | 已完成 |
+| Streamlit 应用入口与菜单 | 已完成，并已拆分配置、缓存、辅助函数和页面模块 |
 | Streamlit 各功能页面 | 三个主要功能页均已完成 |
-| 自动化测试 | 已有 53 项，并已完成标签探索和智能推荐页冒烟测试 |
+| 自动化测试 | 已有 55 项，覆盖应用路由、服务和页面辅助逻辑；完整页面交互测试待补 |
 
 ## 后续计划
 

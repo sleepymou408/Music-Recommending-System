@@ -2,7 +2,7 @@ import unittest
 
 import pandas as pd
 
-import app
+import app_helpers as helpers
 
 
 def make_tracks():
@@ -23,12 +23,12 @@ class AppRecommendationHelperTests(unittest.TestCase):
         self.data = make_tracks()
 
     def test_format_genres_handles_multiple_and_empty_values(self):
-        self.assertEqual(app._format_genres(("rock", "indie")), "rock、indie")
-        self.assertEqual(app._format_genres("pop"), "pop")
-        self.assertEqual(app._format_genres(None), "")
+        self.assertEqual(helpers.format_genres(("rock", "indie")), "rock、indie")
+        self.assertEqual(helpers.format_genres("pop"), "pop")
+        self.assertEqual(helpers.format_genres(None), "")
 
     def test_tracks_for_ids_preserves_requested_order_and_ignores_missing(self):
-        result = app._tracks_for_ids(
+        result = helpers.tracks_for_ids(
             self.data,
             ["second", "missing", "first"],
         )
@@ -36,7 +36,7 @@ class AppRecommendationHelperTests(unittest.TestCase):
         self.assertEqual(result["track_id"].tolist(), ["second", "first"])
 
     def test_track_labels_distinguish_same_title_from_different_artists(self):
-        labels = app._track_option_labels(self.data)
+        labels = helpers.track_option_labels(self.data)
 
         self.assertNotEqual(labels["first"], labels["second"])
         self.assertIn("Album One", labels["first"])
@@ -46,7 +46,7 @@ class AppRecommendationHelperTests(unittest.TestCase):
         recommendations = self.data.copy()
         recommendations["匹配度"] = [90.0, 80.0]
         recommendations["音频相似度"] = [85.0, 75.0]
-        display = app._track_display(recommendations)
+        display = helpers.track_display(recommendations)
 
         self.assertEqual(
             display.columns.tolist(),
