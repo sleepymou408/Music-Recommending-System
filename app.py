@@ -49,7 +49,7 @@ def configure_page() -> None:
 def render_sidebar() -> str:
     """渲染六个固定菜单入口并返回当前选择。"""
     with st.sidebar:
-        st.markdown("##音乐推荐系统 by sleepymou")
+        st.markdown("## 音乐推荐系统 by sleepymou")
         st.caption("探索 114 个流派与场景标签")
         page = st.radio(
             "功能菜单",
